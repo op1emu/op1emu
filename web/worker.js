@@ -50,6 +50,22 @@ async function directory() {
   return navigator.storage.getDirectory();
 }
 
+// The sync access handle of a file in dir. Chrome drops the answer, and the
+// promise never settles, if the FileSystemFileHandle is garbage-collected
+// before it comes (https://issues.chromium.org/issues/598654578): opening
+// holds it until then. A local variable would not, as V8 does not keep one
+// alive past its last use.
+const opening = new Set();
+async function openSync(dir, name, options) {
+  const file = await dir.getFileHandle(name, options);
+  opening.add(file);
+  try {
+    return await file.createSyncAccessHandle();
+  } finally {
+    opening.delete(file);
+  }
+}
+
 async function files() {
   const dir = await directory();
   const out = {};
@@ -73,7 +89,7 @@ async function importFile(key, file) {
   if (file.size !== SIZES[key])
     throw new Error(`${file.name} is ${file.size} bytes; a${key === "nand" ? " NAND image" : "n OTP"} is ${SIZES[key]}`);
   const dir = await directory();
-  const handle = await (await dir.getFileHandle(NAMES[key], { create: true })).createSyncAccessHandle();
+  const handle = await openSync(dir, NAMES[key], { create: true });
   try {
     handle.truncate(0);
     const chunk = 16 << 20;
@@ -120,7 +136,7 @@ async function ensureBootRom({ url, sha256: expected }) {
   if (!response.ok) throw new Error(`the boot ROM, ${url}: ${response.status} ${response.statusText}`);
   const rom = parseBootRom(await response.text());
   if ((await sha256(rom)) !== expected) throw new Error(`the boot ROM at ${url} is not the one this build expects`);
-  const handle = await (await dir.getFileHandle(BOOT_ROM, { create: true })).createSyncAccessHandle();
+  const handle = await openSync(dir, BOOT_ROM, { create: true });
   try {
     handle.truncate(0);
     handle.write(rom, { at: 0 });
@@ -317,7 +333,7 @@ async function start({ build, site, snapshot, audioMs, audioPort: port, cached }
   handles = {};
   try {
     for (const [key, name] of Object.entries({ ...NAMES, bootRom: BOOT_ROM }))
-      handles[key] = await (await dir.getFileHandle(name)).createSyncAccessHandle();
+      handles[key] = await openSync(dir, name);
   } catch (e) {
     for (const handle of Object.values(handles)) handle.close();
     handles = null;
